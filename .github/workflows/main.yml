@@ -1,0 +1,74 @@
+name: Build iOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available iPhone | head -n 10
+
+      - name: Build unsigned IPA
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild archive \
+            -project LifeApp.xcodeproj \
+            -scheme LifeApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/LifeApp.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build/build.log
+          mkdir -p build/Payload
+          cp -R build/LifeApp.xcarchive/Products/Applications/LifeApp.app build/Payload/
+          (cd build && zip -qry LifeApp.ipa Payload)
+          ls -lh build/LifeApp.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LifeApp-unsigned-ipa
+          path: build/LifeApp.ipa
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build/build.log
+
+      - name: Run unit tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          DEVICE=$(xcrun simctl list devices available iPhone | grep -m1 -oE 'iPhone [^()]+' | sed 's/ *$//')
+          echo "Testing on: $DEVICE"
+          xcodebuild test \
+            -project LifeApp.xcodeproj \
+            -scheme LifeApp \
+            -destination "platform=iOS Simulator,name=$DEVICE" \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee build/test.log
+
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log
+          path: build/test.log
